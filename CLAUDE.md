@@ -31,7 +31,16 @@ cargo deny check                      # needs `brew install cargo-deny`
 
 ```
 cargo run -p maskd -- --version       # the package is `maskd`, the binary is `mask`
+cargo run -p maskd -- run -- claude -p "Reply with exactly: ok"
+cargo run -p maskd -- serve --port 6275
 gh run watch                          # follow the CI run for the last push
+```
+
+Capture a session and turn it into a fixture. Raw taps hold real text and stay in `fixtures/raw/`, which git ignores.
+
+```
+mask run --tap fixtures/raw/NAME.jsonl -- claude -p "..."
+python3 fixtures/scrub.py fixtures/raw/NAME.jsonl fixtures/claude-code/NAME.jsonl
 ```
 
 Add a license to `deny.toml` when a new dependency needs one.

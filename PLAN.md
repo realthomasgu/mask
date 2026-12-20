@@ -85,6 +85,25 @@ mask run claude
 - Fine-grained tool streaming is off by default behind a custom base URL.
 - The fast-mode check and the WebFetch domain safety check call `api.anthropic.com` direct and bypass the base URL.
 
+**Claude Code capture.** Source: `mask run --tap` on Claude Code 2.1.353 with an OAuth login, 2026-12-21. Scrubbed copies sit in `fixtures/claude-code/`.
+
+- Paths seen in print mode and in an interactive session: `HEAD /api/hello`, `GET /api/claude_cli/bootstrap?entrypoint=<e>&model=<m>`, `POST /v1/messages?beta=true`. No session called `count_tokens` or `/v1/models`. `mask run` sets the base URL to `/anthropic`, so each of those paths forwards.
+- Each Messages request sets `stream: true`. The captures hold no non-streamed Messages reply.
+- Attribution block: `system[0]` is a text block with no `cache_control`. Its text matches `^x-anthropic-billing-header: cc_version=\d+\.\d+\.\d+\.[0-9a-f]{3}; cc_entrypoint=[a-z-]+;$`. The entrypoint is `sdk-cli` in print mode and `cli` in an interactive session. The three hex digits differ between requests.
+- `system[1]` is one sentence and `system[2]` is the prompt (about 12 KB). Both carry `cache_control`.
+- SSE event types: `message_start`, `content_block_start`, `ping`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`. Delta types: `text_delta`, `input_json_delta`, `thinking_delta`, `signature_delta`. Block types: `text`, `tool_use`, `thinking`.
+- The upstream pads `data:` lines with spaces before the closing brace, and writes ping as `{"type": "ping"}` with a space. A pass-through event must keep those bytes.
+- Top-level request keys: `model`, `messages`, `system`, `tools`, `metadata`, `max_tokens`, `thinking`, `context_management`, `safeguards`, `output_config`, `stream`.
+- `thinking` is `{"type":"adaptive","display":"omitted"}`. The thinking block streams an empty `thinking_delta` and one `signature_delta`.
+- Section 7 has no rule yet for four shapes. Phase 3 picks one for each before it walks them:
+  - `messages[]` holds entries with `role: "system"`. Content is a string in one request and a text-block array in another. One entry runs to 50 KB and lists the working directory, tools, and skills.
+  - `safeguards[].classifier_context` holds `home_dir`, `user_identity` (the OS username), `live_cwd`, settings paths, and the user's auto mode rules.
+  - A message can carry its own `output_config`.
+  - A `tool_use` block carries `caller` and can carry `cache_control`. A `tool_result` can carry `content` as a string.
+- `metadata.user_id` is a JSON string with `device_id`, `account_uuid`, `session_id`, and `cc_entrypoint`.
+- Request headers: `authorization`, `anthropic-beta`, `anthropic-version`, `anthropic-workspace-id`, `anthropic-dangerous-direct-browser-access`, `x-app`, `x-claude-code-session-id`, eight `x-stainless-*`, `user-agent`, `accept`, `content-type`.
+- Rate-limit headers on this login: `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`. No `unified` header came back.
+
 **Preserved thinking.** Source: <https://platform.claude.com/docs/en/build-with-claude/preserved-thinking>
 
 - On Fable 5.x, Mythos 5.x, Opus 5.5, Sonnet 5.5, and Haiku 5.5, a thinking block is tied to `system`, `tools`, and each earlier message. A change to any of them fails the prefix check and can return 400 `bound to a different conversation`.
@@ -316,12 +335,12 @@ Time budgets assume one focused chat per phase.
 
 ### Phase 1: transparent proxy and capture (1.5 h)
 
-- [ ] `mask-proxy`: listener, prefix router, header rules from section 7, streaming pass-through with no buffering, upstream allowlist, `Host` and `Origin` checks.
-- [ ] `mask run [--] <cmd>`: start the proxy in-process on a free port, set `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, and `OPENAI_API_BASE`, spawn the child with the terminal attached, forward signals, return the child's exit code. If `ANTHROPIC_BASE_URL` already holds a value, chain to it as the upstream.
-- [ ] `mask serve --port 6275`.
-- [ ] `--tap <file>`: append each outbound request body and each inbound response body as JSONL.
-- [ ] Capture real sessions into `fixtures/`: Claude Code print mode, one with a tool call, one with thinking, one streamed. Scrub tokens from the captures by hand before committing.
-- [ ] Record in section 3: the attribution block pattern, each path Claude Code calls, and each SSE event type seen.
+- [x] `mask-proxy`: listener, prefix router, header rules from section 7, streaming pass-through with no buffering, upstream allowlist, `Host` and `Origin` checks.
+- [x] `mask run [--] <cmd>`: start the proxy in-process on a free port, set `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, and `OPENAI_API_BASE`, spawn the child with the terminal attached, forward signals, return the child's exit code. If `ANTHROPIC_BASE_URL` already holds a value, chain to it as the upstream.
+- [x] `mask serve --port 6275`.
+- [x] `--tap <file>`: append each outbound request body and each inbound response body as JSONL.
+- [x] Capture real sessions into `fixtures/`: Claude Code print mode, one with a tool call, one with thinking, one streamed. Scrub tokens from the captures by hand before committing.
+- [x] Record in section 3: the attribution block pattern, each path Claude Code calls, and each SSE event type seen.
 
 **Gate:**
 ```
@@ -479,3 +498,13 @@ Add one entry per finished phase: date, phase, gate output summary, deviations f
   - Free disk space before Phase 1. A build with `tokio`, `axum`, and `reqwest` needs more than 1.5 GB in `target/`.
   - `SECURITY.md` sends reports to GitHub private advisories. GitHub offers that feature on public repos, so turn it on in Phase 8.
   - `brew install cargo-deny` added cargo-deny 0.22.3 to this machine. `deny.toml` allows eight permissive licenses and targets the four release platforms.
+- 2026-12-21: Phase 1 done. Gate: `mask run -- claude -p "Reply with exactly: ok"` printed `ok`. `mask run -- claude -p "Read Cargo.toml and name the first workspace member"` named `crates/mask-core` after one Read call. An interactive `mask run claude` session, driven through a pseudo-terminal, answered a prompt and left with exit code 0. A 300-event SSE stream through `mask serve` arrived with a median delay of 0.39 ms per event, against 0.16 ms direct (debug build). `cargo test --workspace`: 51 tests pass. Deviations:
+  - `claude auth status` reports `authMethod: oauth_token`. The gate ran inside a Claude Code session, which hands its own token to child processes. Thomas should run the first gate command once from his own terminal to confirm the claude.ai subscription login.
+  - No human watched the interactive session. The streaming test and the delay figures stand in for "no visible lag".
+  - TLS runs on `rustls` with `aws-lc-rs`, the `reqwest` 0.13 default. `ring` builds too, and `rustls` 0.23.49 marks its `ring` provider deprecated for lacking post-quantum key exchange.
+  - `mask run` and `mask serve` print a one-line warning that this build forwards requests unmasked. Phase 3 removes it.
+  - The tap writes credential headers as `<redacted>` and creates its file with mode 0600. Until Phase 3 a tap holds real request text.
+  - Committed fixtures replace the system prompt, tool descriptions, ids, and signatures with stand-ins (`fixtures/README.md`). Raw taps stay in `fixtures/raw/`, which git ignores. Phase 3 can replay the raw files on this machine.
+  - `/codex` and `/u/<name>` have no route yet. Phase 4 and the config file add them.
+  - The router rejects a path that a URL parser would rewrite (dot segments, backslashes) with 400 `mask_bad_path`, so a later dialect rule sees the path the upstream sees.
+  - `[profile.dev]` drops debug info for dependencies. The purge of the npm, pip, and Homebrew download caches freed 1.5 GB. The disk holds 1.6 GB free, so Phase 2 needs more room first.

@@ -11,6 +11,9 @@ name = "mask"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
 mask-core.workspace = true
 mask-ner.workspace = true
 mask-proxy.workspace = true
+nix = { version = "0.32.0", default-features = false, features = ["signal"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "signal", "sync", "time"] }

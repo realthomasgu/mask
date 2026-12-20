@@ -17,3 +17,11 @@ repository = "https://github.com/realthomasgu/mask"
 mask-core = { path = "crates/mask-core", version = "0.1.0" }
 mask-ner = { path = "crates/mask-ner", version = "0.1.0" }
 mask-proxy = { path = "crates/mask-proxy", version = "0.1.0" }
+
+# Dependencies build without debug info. That keeps `target/` small on a disk
+# with little free space. Workspace crates keep line tables for backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
