@@ -307,10 +307,10 @@ Time budgets assume one focused chat per phase.
 
 ### Phase 0: bootstrap (30 min)
 
-- [ ] `git init`, Cargo workspace with the four crates, `rust-toolchain.toml`, `.gitignore`, `LICENSE` (Apache-2.0), `SECURITY.md`.
-- [ ] Project `CLAUDE.md` holds build and test commands as they come into existence.
-- [ ] `.github/workflows/ci.yml`: fmt, clippy, test, `cargo deny`, on macOS and Linux.
-- [ ] Create the private repo `realthomasgu/mask` and push.
+- [x] `git init`, Cargo workspace with the four crates, `rust-toolchain.toml`, `.gitignore`, `LICENSE` (Apache-2.0), `SECURITY.md`.
+- [x] Project `CLAUDE.md` holds build and test commands as they come into existence.
+- [x] `.github/workflows/ci.yml`: fmt, clippy, test, `cargo deny`, on macOS and Linux.
+- [x] Create the private repo `realthomasgu/mask` and push.
 
 **Gate:** `cargo build --workspace && cargo test --workspace` passes. CI is green.
 
@@ -473,3 +473,9 @@ For parallel phases, start each chat in its own worktree and merge at the gate. 
 Add one entry per finished phase: date, phase, gate output summary, deviations from this plan.
 
 - 2026-12-21: plan written. No code yet.
+- 2026-12-21: Phase 0 done. Gate: `cargo build --workspace && cargo test --workspace` passes locally (2 tests, both in `crates/maskd/tests/cli.rs`). CI run 50686099602 passed fmt, clippy, test, and `cargo deny check` on `ubuntu-latest` and `macos-latest`. Deviations:
+  - The repo lives at `realthomasgu/mask`. GitHub returns 404 for `officialthomasguthrie`, and the `gh` token belongs to `realthomasgu`. Section 2 and the Phase 8 tap name now use the new handle.
+  - `rust-toolchain.toml` tracks `stable`. This machine runs 1.98.1 and CI ran 1.100.1, so CI can raise a clippy lint that a local run misses. A pin to 1.98.1 failed here because the disk had 1.5 GB free.
+  - Free disk space before Phase 1. A build with `tokio`, `axum`, and `reqwest` needs more than 1.5 GB in `target/`.
+  - `SECURITY.md` sends reports to GitHub private advisories. GitHub offers that feature on public repos, so turn it on in Phase 8.
+  - `brew install cargo-deny` added cargo-deny 0.22.3 to this machine. `deny.toml` allows eight permissive licenses and targets the four release platforms.
