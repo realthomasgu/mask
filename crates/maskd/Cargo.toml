@@ -1,0 +1,16 @@
+[package]
+name = "maskd"
+description = "A local proxy that swaps private values for realistic fakes before a prompt reaches a cloud model."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mask"
+path = "src/main.rs"
+
+[dependencies]
+mask-core.workspace = true
+mask-ner.workspace = true
+mask-proxy.workspace = true

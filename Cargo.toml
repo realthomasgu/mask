@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/mask-core",
+    "crates/mask-ner",
+    "crates/mask-proxy",
+    "crates/maskd",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/realthomasgu/mask"
+
+[workspace.dependencies]
+mask-core = { path = "crates/mask-core", version = "0.1.0" }
+mask-ner = { path = "crates/mask-ner", version = "0.1.0" }
+mask-proxy = { path = "crates/mask-proxy", version = "0.1.0" }

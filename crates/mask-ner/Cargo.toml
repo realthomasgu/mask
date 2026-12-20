@@ -1,0 +1,10 @@
+[package]
+name = "mask-ner"
+description = "GLiNER engine, model download, and chunking for Mask."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mask-core.workspace = true

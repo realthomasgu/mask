@@ -1,0 +1,8 @@
+/target/
+.DS_Store
+
+# Local environment files at the repo root. Fixture .env files live under fixtures/ and bench/.
+/.env
+
+# Unscrubbed captures. Scrub by hand, then move into fixtures/ before committing.
+/fixtures/raw/

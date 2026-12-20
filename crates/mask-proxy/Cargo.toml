@@ -1,0 +1,10 @@
+[package]
+name = "mask-proxy"
+description = "Listener, routing, dialect adapters, SSE, pin cache, and egress verifier for Mask."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mask-core.workspace = true

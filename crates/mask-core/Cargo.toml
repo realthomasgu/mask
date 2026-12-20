@@ -1,0 +1,9 @@
+[package]
+name = "mask-core"
+description = "Detection, surrogates, mapping, and rehydration for Mask. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
