@@ -12,6 +12,10 @@ static SURNAMES: LazyLock<Vec<&str>> =
     LazyLock::new(|| include_str!("../data/surnames.txt").lines().collect());
 static GIVEN_SET: LazyLock<HashSet<String>> =
     LazyLock::new(|| GIVEN.iter().map(|n| n.to_lowercase()).collect());
+static NAME_SET: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let all = GIVEN.iter().chain(SURNAMES.iter());
+    all.map(|n| n.to_lowercase()).collect()
+});
 
 #[rustfmt::skip]
 const ADJ: &[&str] = &[
@@ -262,6 +266,13 @@ fn domain(key: &Key, dom: &str, n: u32) -> String {
 fn email(key: &Key, s: &str, n: u32) -> Option<String> {
     let (local, dom) = s.rsplit_once('@')?;
     let d = domain(key, dom, n);
+    // machine made mailboxes get scrambled, names would look silly
+    let nums = local.bytes().filter(u8::is_ascii_digit).count();
+    if local.len() >= 12 && nums * 3 >= local.len() {
+        let mut l = String::new();
+        scramble(&mut Draw::new(key, "mailbox", local, n), local, &mut l);
+        return Some(format!("{l}@{d}"));
+    }
     let mut l = handle(key, local, n, true);
     if l == local && d == dom {
         l = handle(key, local, n, false);
@@ -625,7 +636,7 @@ fn tokens(f: &str, r: &str, min: usize, out: &mut Pairs) {
         return;
     }
     for (a, b) in fw.into_iter().zip(rw) {
-        if a != b && b.chars().count() >= min {
+        if a != b && b.chars().count() >= min && NAME_SET.contains(&a.to_lowercase()) {
             out.push((a.to_owned(), b.to_owned(), true));
             cases(a, b, true, out);
         }
@@ -748,6 +759,14 @@ mod tests {
         assert!(f(Kind::Email, "support@acme-corp.com").starts_with("support@"));
         assert!(f(Kind::Email, "x@shop.acme.co.uk").ends_with(".co.uk"));
         assert_ne!(f(Kind::Email, "info@gmail.com"), "info@gmail.com");
+        // a hex mailbox keeps its shape
+        let real = "91e558e08baa7196b50ac2f86702824c@o1.ingest.acme.io";
+        let got = f(Kind::Email, real);
+        let local = got.split_once('@').unwrap().0;
+        assert!(
+            local.len() == 32 && local.chars().all(|c| c.is_ascii_hexdigit()),
+            "{got}"
+        );
     }
 
     #[test]
@@ -972,27 +991,34 @@ mod tests {
         let has = |v: &[(String, String, bool)], f: &str, r: &str| {
             v.iter().any(|(a, b, _)| a == f && b == r)
         };
-        let v = variants(Kind::Person, "Marcus Okafor", "John Smith");
-        assert!(has(&v, "marcus okafor", "john smith"));
-        assert!(has(&v, "MARCUS OKAFOR", "JOHN SMITH"));
-        assert!(has(&v, "Okafor", "Smith"));
+        let v = variants(Kind::Person, "Marcus Parris", "John Smith");
+        assert!(has(&v, "marcus parris", "john smith"));
+        assert!(has(&v, "MARCUS PARRIS", "JOHN SMITH"));
+        assert!(has(&v, "Parris", "Smith"));
         assert!(has(&v, "marcus", "john"));
         assert!(v.iter().all(|(_, _, b)| *b));
 
         let v = variants(
             Kind::Email,
-            "nora.whit@bluefin-labs.com",
+            "nora.parris@bluefin-labs.com",
             "sarah.chen@acme.com",
         );
         assert!(has(&v, "bluefin-labs.com", "acme.com"));
         assert!(has(
             &v,
-            "nora.whit%40bluefin-labs.com",
+            "nora.parris%40bluefin-labs.com",
             "sarah.chen%40acme.com"
         ));
-        assert!(has(&v, "NORA.WHIT@BLUEFIN-LABS.COM", "SARAH.CHEN@ACME.COM"));
+        assert!(has(
+            &v,
+            "NORA.PARRIS@BLUEFIN-LABS.COM",
+            "SARAH.CHEN@ACME.COM"
+        ));
         assert!(has(&v, "Nora", "Sarah"));
-        assert!(has(&v, "whit", "chen"));
+        assert!(has(&v, "parris", "chen"));
+        // scrambled letters are not names, so no word pairs
+        let v = variants(Kind::Email, "9xq1zzk@bluefin-labs.com", "4ab7cde@acme.com");
+        assert!(v.iter().all(|(_, _, b)| !*b));
 
         let v = variants(Kind::Phone, "+1 (628) 555-0199", "+1 (415) 555-0132");
         assert!(has(&v, "16285550199", "14155550132"));

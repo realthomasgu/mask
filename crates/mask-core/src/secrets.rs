@@ -9,7 +9,7 @@ use crate::span::{Detector, Error, Kind, Level, Span, Tier};
 // A row with no prefix is a full regex, and group 1 is the secret if present.
 #[rustfmt::skip]
 const RULES: &[(&str, &[&str], &str)] = &[
-    ("anthropic-api-key", &["sk-ant-"], r"[A-Za-z0-9_-]{20,}"),
+    ("anthropic-api-key", &["sk-ant-api03-", "sk-ant-admin01-", "sk-ant-oat01-", "sk-ant-"], r"[A-Za-z0-9_-]{20,}"),
     ("openai-api-key", &["sk-proj-", "sk-svcacct-", "sk-admin-"], r"[A-Za-z0-9_-]{20,}"),
     ("openai-legacy-api-key", &["sk-"], r"[A-Za-z0-9]{32,}"),
     ("openrouter-api-key", &["sk-or-v1-", "sk-or-"], r"[A-Za-z0-9]{32,}"),
@@ -205,7 +205,7 @@ static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static AWS_SECRET: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?:^|[^A-Za-z0-9/+=])([A-Za-z0-9/+]{40})(?:[^A-Za-z0-9/+=]|$)"));
+    LazyLock::new(|| re(r"(?:^|[^A-Za-z0-9/+])([A-Za-z0-9/+]{40})(?:[^A-Za-z0-9/+=]|$)"));
 static ENTROPY: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r#"["'`]([A-Za-z0-9+/=_.~-]{24,})["'`]"#,
@@ -586,7 +586,8 @@ mod tests {
 
     #[test]
     fn prefix_len_picks_the_longest() {
-        assert_eq!(prefix_len("sk-ant-api03-xyz"), 7);
+        assert_eq!(prefix_len("sk-ant-api03-xyz"), 13);
+        assert_eq!(prefix_len("sk-ant-xyz"), 7);
         assert_eq!(prefix_len("sk-or-v1-abc"), 9);
         assert_eq!(prefix_len("sk-abc"), 3);
         assert_eq!(prefix_len("AKIAIOSFODNN7EXAMPLE"), 4);
@@ -604,6 +605,12 @@ mod tests {
             "{got:?}"
         );
         assert!(got.iter().any(|h| h.0 == "AKIAIOSFODNN7EXAMPLE"));
+        let env =
+            format!("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nAWS_SECRET_ACCESS_KEY={secret}\n");
+        assert_eq!(
+            scan(&env)[1],
+            (secret.clone(), "aws-secret-access-key", Kind::Secret)
+        );
         // far away, or a plain git sha, does not count
         let far = format!("AKIAIOSFODNN7EXAMPLE{}{secret}", " pad".repeat(100));
         assert_eq!(values(&far), ["AKIAIOSFODNN7EXAMPLE"]);

@@ -1,4 +1,4 @@
-// I1 to I3 from the plan. All values here are made up.
+// round trip, chunking and determinism. All values here are made up.
 
 use mask_core::{Key, Kind, Level, Masker, RequestMap, Span, Term, Tier, resolve};
 use proptest::collection::vec;
@@ -119,7 +119,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(10_000))]
 
     #[test]
-    fn i1_round_trip_for_any_detector_output(text in text(), raw in raw_spans()) {
+    fn round_trip_for_any_detector_output(text in text(), raw in raw_spans()) {
         let m = Masker::bare(key());
         let mut map = RequestMap::new();
         let got = m.apply(&text, spans(&text, &raw), &mut map).unwrap();
@@ -130,7 +130,7 @@ proptest! {
     }
 
     #[test]
-    fn i1_round_trip_with_the_real_detectors(text in text()) {
+    fn round_trip_with_the_real_detectors(text in text()) {
         let mut map = RequestMap::new();
         let got = masker().mask(&text, Level::Std, &mut map).unwrap();
         prop_assert_eq!(&map.rehydrate(&got.text), &text);
@@ -143,7 +143,7 @@ proptest! {
     }
 
     #[test]
-    fn i2_any_chunking_matches_the_whole_text(
+    fn any_chunking_matches_the_whole_text(
         text in text(),
         raw in raw_spans(),
         extra in vec((0..8usize, 0..4usize, "[a-zA-Zé .]{0,3}"), 0..10),
@@ -170,7 +170,7 @@ proptest! {
     }
 
     #[test]
-    fn i2_holds_for_raw_bytes(bytes in vec(any::<u8>(), 0..64), cuts in vec(0..4000usize, 0..8)) {
+    fn chunking_holds_for_raw_bytes(bytes in vec(any::<u8>(), 0..64), cuts in vec(0..4000usize, 0..8)) {
         let m = Masker::bare(key());
         let text = "Zoë and John Smith";
         let mut map = RequestMap::new();
@@ -189,7 +189,7 @@ proptest! {
     }
 
     #[test]
-    fn i3_same_key_same_output(text in text(), raw in raw_spans()) {
+    fn same_key_same_output(text in text(), raw in raw_spans()) {
         let run = || {
             let mut map = RequestMap::new();
             let a = masker().mask(&text, Level::Std, &mut map).unwrap();
