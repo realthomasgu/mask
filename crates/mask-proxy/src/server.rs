@@ -16,15 +16,20 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::serve::ListenerExt;
 use bytes::Bytes;
-use futures_util::{Stream, TryStreamExt};
-use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, HOST, ORIGIN};
-use http::{HeaderMap, StatusCode, Uri};
+use futures_util::{Stream, StreamExt, TryStreamExt};
+use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN};
+use http::{HeaderMap, Method, StatusCode, Uri};
+use mask_core::RequestMap;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
 
+use crate::anthropic::{self, Reply};
 use crate::error::MaskError;
 use crate::headers::{request_headers, response_headers};
-use crate::route::{ResolveError, Routes};
+use crate::route::{Dialect, ResolveError, Routes, Target};
 use crate::tap::{Tap, TapStream};
+use crate::walk::{MaskConfig, Shape, Shield, Stop, restore};
 
 /// Largest request body the proxy reads. The Anthropic API caps a Messages
 /// request at 32 MB, so 64 MB leaves room for other providers.
@@ -35,6 +40,10 @@ pub struct ProxyConfig {
     /// Append each outbound request and each inbound response to this file.
     pub tap: Option<PathBuf>,
     pub max_request_bytes: usize,
+    /// None forwards each body as it came
+    pub mask: Option<MaskConfig>,
+    /// longest silence toward the client while tool arguments pile up
+    pub quiet: Duration,
 }
 
 impl Default for ProxyConfig {
@@ -43,6 +52,8 @@ impl Default for ProxyConfig {
             routes: Routes::defaults(),
             tap: None,
             max_request_bytes: DEFAULT_MAX_REQUEST_BYTES,
+            mask: None,
+            quiet: Duration::from_secs(5),
         }
     }
 }
@@ -73,6 +84,8 @@ struct Shared {
     client: reqwest::Client,
     tap: Option<Arc<Tap>>,
     max_request_bytes: usize,
+    shield: Option<Arc<Shield>>,
+    quiet: Duration,
 }
 
 /// A proxy with its socket bound and no connection accepted yet.
@@ -117,6 +130,8 @@ impl Proxy {
                 client,
                 tap,
                 max_request_bytes: config.max_request_bytes,
+                shield: config.mask.map(|m| Arc::new(Shield::new(m))),
+                quiet: config.quiet,
             }),
         })
     }
@@ -198,6 +213,31 @@ async fn forward(shared: &Shared, request: Request) -> Result<Response, MaskErro
         .await
         .map_err(|_| too_large(limit))?;
 
+    // nothing below this point sends the body as it came
+    let mut masked: Option<(Shape, Arc<RequestMap>)> = None;
+    let body = match &shared.shield {
+        Some(shield) if !body.is_empty() => {
+            match shape(&target, &parts.method, &parts.headers, &body) {
+                Some(shape) => {
+                    let (worker, raw) = (Arc::clone(shield), body.clone());
+                    let out = tokio::task::spawn_blocking(move || worker.request(shape, &raw))
+                        .await
+                        .unwrap_or(Err(Stop::Detector))
+                        .map_err(Stop::error)?;
+                    masked = Some((shape, Arc::new(out.map)));
+                    let writer = Arc::clone(shield);
+                    tokio::task::spawn_blocking(move || writer.pins.flush());
+                    out.body.map_or(body, Bytes::from)
+                }
+                None => {
+                    shield.opaque().map_err(Stop::error)?;
+                    body
+                }
+            }
+        }
+        _ => body,
+    };
+
     let headers = request_headers(&parts.headers);
     let seq = shared.tap.as_ref().map(|tap| {
         tap.request(
@@ -240,19 +280,53 @@ async fn forward(shared: &Shared, request: Request) -> Result<Response, MaskErro
             "The upstream sent a content encoding that Mask did not ask for.",
         ));
     }
+    let kind = upstream
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let headers = response_headers(upstream.headers());
 
     let stream: ByteStream = Box::pin(upstream.bytes_stream());
-    let body = match (shared.tap.as_ref(), seq) {
+    let stream: ByteStream = match (shared.tap.as_ref(), seq) {
         // The server never polls the body of a HEAD response, so the stream
         // would never report its end. Record the response here.
         (Some(tap), Some(seq)) if head => {
             tap.response(seq, status, &headers, &[], true);
-            Body::empty()
+            Box::pin(futures_util::stream::empty())
         }
-        (Some(tap), Some(seq)) => {
-            let tapped = TapStream::new(stream, Arc::clone(tap), seq, status, headers.clone());
-            Body::from_stream(tapped.map_err(io::Error::other))
+        // the tap sits before the rehydrator, so it holds what the provider sent
+        (Some(tap), Some(seq)) => Box::pin(TapStream::new(
+            stream,
+            Arc::clone(tap),
+            seq,
+            status,
+            headers.clone(),
+        )),
+        _ => stream,
+    };
+
+    let shield = shared.shield.as_ref();
+    let body = match (masked, shield) {
+        _ if head => Body::empty(),
+        (Some((Shape::Messages, map)), Some(shield))
+            if status.is_success() && kind.starts_with("text/event-stream") =>
+        {
+            let reply = Reply::new(Arc::clone(shield), map);
+            rehydrated(stream, reply, Arc::clone(shield), shared.quiet)
+        }
+        (Some((shape, map)), Some(shield)) if status.is_success() && kind.contains("json") => {
+            let raw = collect(stream).await?;
+            let out = match shape {
+                Shape::Messages => anthropic::reply_json(shield, &map, &raw),
+                Shape::Json => serde_json::from_slice(&raw).ok().and_then(|mut v| {
+                    restore(&map, &mut v).then(|| serde_json::to_vec(&v).ok())?
+                }),
+            };
+            let writer = Arc::clone(shield);
+            tokio::task::spawn_blocking(move || writer.pins.flush());
+            Body::from(out.unwrap_or(raw))
         }
         _ => Body::from_stream(stream.map_err(io::Error::other)),
     };
@@ -261,6 +335,92 @@ async fn forward(shared: &Shared, request: Request) -> Result<Response, MaskErro
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     Ok(response)
+}
+
+/// Picks the walk for a body. None means mask cannot read it.
+fn shape(target: &Target, method: &Method, headers: &HeaderMap, body: &[u8]) -> Option<Shape> {
+    let path = target.url.path();
+    let messages = path.ends_with("/v1/messages") || path.ends_with("/v1/messages/count_tokens");
+    if target.dialect == Dialect::Anthropic && method == Method::POST && messages {
+        return Some(Shape::Messages);
+    }
+    let kind = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let first = body.iter().find(|b| !b.is_ascii_whitespace());
+    let json = kind.contains("json") || (kind.is_empty() && matches!(first, Some(b'{' | b'[')));
+    json.then_some(Shape::Json)
+}
+
+async fn collect(mut stream: ByteStream) -> Result<Vec<u8>, MaskError> {
+    let mut raw = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| {
+            MaskError::new(
+                StatusCode::BAD_GATEWAY,
+                "mask_upstream_unreachable",
+                format!("The upstream reply broke off: {}", error.without_url()),
+            )
+        })?;
+        raw.extend_from_slice(&chunk);
+    }
+    Ok(raw)
+}
+
+const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
+
+/// Streams a reply through the rehydrator.
+/// A client drops a stream that stays silent, so a ping goes out after
+/// `quiet` with nothing to send.
+fn rehydrated(
+    mut upstream: ByteStream,
+    mut reply: Reply,
+    shield: Arc<Shield>,
+    quiet: Duration,
+) -> Body {
+    let (tx, rx) = mpsc::channel::<Result<Bytes, io::Error>>(16);
+    tokio::spawn(async move {
+        let mut spoke = Instant::now();
+        loop {
+            let next = if reply.waiting() {
+                match tokio::time::timeout_at(spoke + quiet, upstream.next()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        spoke = Instant::now();
+                        if tx.send(Ok(Bytes::from_static(PING))).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                upstream.next().await
+            };
+            let (out, done) = match next {
+                Some(Ok(chunk)) => (Ok(reply.push(&chunk)), false),
+                Some(Err(e)) => (Err(io::Error::other(e)), true),
+                None => (Ok(reply.end()), true),
+            };
+            let silent = out.as_ref().is_ok_and(Vec::is_empty);
+            if !silent {
+                spoke = Instant::now();
+                // the client hung up if this fails
+                if tx.send(out.map(Bytes::from)).await.is_err() {
+                    break;
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        let _ = tokio::task::spawn_blocking(move || shield.pins.flush()).await;
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    Body::from_stream(stream)
 }
 
 fn too_large(limit: usize) -> MaskError {

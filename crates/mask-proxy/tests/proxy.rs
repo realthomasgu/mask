@@ -1,81 +1,28 @@
 //! The transparent proxy against a spy upstream. Each value in this file is synthetic.
 
-use std::future::Future;
+mod common;
+
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
 use axum::response::Response;
 use bytes::Bytes;
-use http::{HeaderMap, Method, StatusCode};
-use mask_proxy::{Dialect, Proxy, ProxyConfig, Route, Routes};
+use http::{Method, StatusCode};
+use mask_proxy::{Dialect, ProxyConfig, Route, Routes};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
-/// One request as the spy upstream received it.
-#[derive(Debug, Clone)]
-struct Seen {
-    method: Method,
-    path_and_query: String,
-    headers: HeaderMap,
-    body: Bytes,
-}
-
-type Log = Arc<Mutex<Vec<Seen>>>;
-
-/// Starts an upstream that records each request and answers with `respond`.
-async fn spy<F, Fut>(respond: F) -> (SocketAddr, Log)
-where
-    F: Fn(Seen) -> Fut + Clone + Send + Sync + 'static,
-    Fut: Future<Output = Response> + Send,
-{
-    let log = Log::default();
-    let recorded = Arc::clone(&log);
-    let app = Router::new().fallback(move |request: Request| {
-        let recorded = Arc::clone(&recorded);
-        let respond = respond.clone();
-        async move {
-            let (parts, body) = request.into_parts();
-            let body = axum::body::to_bytes(body, usize::MAX)
-                .await
-                .expect("spy body");
-            let seen = Seen {
-                method: parts.method,
-                path_and_query: parts
-                    .uri
-                    .path_and_query()
-                    .map(|pq| pq.as_str().to_owned())
-                    .unwrap_or_default(),
-                headers: parts.headers,
-                body,
-            };
-            recorded.lock().expect("spy log").push(seen.clone());
-            respond(seen).await
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("spy bind");
-    let addr = listener.local_addr().expect("spy addr");
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("spy serve") });
-    (addr, log)
-}
+use common::{Running, client, spy, start};
 
 fn json_ok() -> Response {
     Response::builder()
         .header("content-type", "application/json")
         .body(Body::from(r#"{"ok":true}"#))
         .expect("response")
-}
-
-struct Running {
-    base: String,
-    _stop: oneshot::Sender<()>,
 }
 
 /// Starts the proxy with `/anthropic` and `/openai` pointed at `upstream`.
@@ -93,28 +40,6 @@ async fn proxy_to(upstream: SocketAddr, tap: Option<PathBuf>) -> Running {
         ..ProxyConfig::default()
     })
     .await
-}
-
-async fn start(config: ProxyConfig) -> Running {
-    let proxy = Proxy::bind(config, 0).await.expect("bind");
-    let base = format!("http://{}", proxy.local_addr());
-    let (stop, stopped) = oneshot::channel::<()>();
-    tokio::spawn(async move {
-        proxy
-            .serve(async {
-                let _ = stopped.await;
-            })
-            .await
-            .expect("serve");
-    });
-    Running { base, _stop: stop }
-}
-
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client")
 }
 
 async fn error_kind(response: reqwest::Response) -> String {
@@ -539,8 +464,8 @@ async fn oversized_requests_are_refused() {
         .expect("chain");
     let proxy = start(ProxyConfig {
         routes,
-        tap: None,
         max_request_bytes: 16,
+        ..ProxyConfig::default()
     })
     .await;
 

@@ -13,10 +13,12 @@ bytes = "1.12.2"
 futures-util = "0.3.34"
 http = "1.6.0"
 mask-core.workspace = true
+redb = "5.0.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "stream", "gzip"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
 
 [dev-dependencies]
 flate2 = "1.1.11"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
