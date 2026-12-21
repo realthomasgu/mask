@@ -338,3 +338,309 @@ fn serve_reports_a_port_in_use() {
         stderr(&out)
     );
 }
+
+// redact and check. Keys below are filler built at run time.
+
+fn scratch(name: &str) -> PathBuf {
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+/// mask with its config under `dir`, so the real key stays out of it
+fn mask_in(dir: &std::path::Path) -> Command {
+    let mut command = mask();
+    command.env("XDG_CONFIG_HOME", dir.join("config"));
+    command.env_remove("NO_COLOR");
+    command
+}
+
+fn fill(n: usize, set: &str) -> String {
+    let set: Vec<char> = set.chars().collect();
+    (0..n).map(|i| set[(i * 7 + 3) % set.len()]).collect()
+}
+
+const ALNUM: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+fn sample_env() -> (String, Vec<String>) {
+    let a = |n| fill(n, ALNUM);
+    let planted = vec![
+        format!("sk-ant-api03-{}", a(80)),
+        format!("ghp_{}", a(36)),
+        format!("sk_live_{}", a(24)),
+        format!("AKIA{}", fill(16, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")),
+        a(40),
+        format!("Pw-{}", a(12)),
+        format!("eyJ{}.eyJ{}.{}", a(17), a(40), a(43)),
+        "hunter2-hunter2".to_owned(),
+        fill(32, "0123456789abcdef"),
+    ];
+    let p = &planted;
+    let text = format!(
+        "# made up values\nAPP_ENV=production\nPORT=8080\n\
+         ANTHROPIC_API_KEY={}\nGITHUB_TOKEN={}\nSTRIPE_KEY={}\n\
+         AWS_ACCESS_KEY_ID={}\nAWS_SECRET_ACCESS_KEY={}\n\
+         DATABASE_URL=postgres://app:{}@db.internal:5432/main\n\
+         SERVICE_JWT={}\nADMIN_PASSWORD='{}'\nSESSION_SECRET=\"{}\"\nLOG_LEVEL=info\n",
+        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]
+    );
+    (text, planted)
+}
+
+fn sample_email() -> (String, Vec<String>) {
+    let planted: Vec<String> = [
+        "priya.raman@northwind-traders.com",
+        "4539 5787 6362 1486",
+        "+1 (415) 555-0142",
+        "(628) 555-0177",
+        "GB29 NWBK 6016 1331 9268 19",
+        "536-90-4399",
+        "81.2.69.160",
+        "2a02:6b8:a::a",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let p = &planted;
+    let text = format!(
+        "From: <{}>\nSubject: Refund for order 48213\n\n\
+         I was charged twice. The card on file is {}\nand the billing phone is {}. \
+         You can also reach me at\n{} after five.\n\n\
+         My IBAN is {} and the SSN on the tax form was {}.\n\
+         The login came from {} and from {} last week.\n\
+         The export sits in /Users/priya/Downloads/orders.csv.\n",
+        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]
+    );
+    (text, planted)
+}
+
+// what the table shows for a value
+fn shown(value: &str) -> &str {
+    &value[..value.len().min(38)]
+}
+
+#[test]
+fn check_finds_each_planted_value_in_an_env_file() {
+    let dir = scratch("check-env");
+    let (text, planted) = sample_env();
+    let file = dir.join("sample.env");
+    std::fs::write(&file, text).expect("write");
+
+    let out = mask_in(&dir)
+        .args(["check", "--no-env"])
+        .arg(&file)
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let table = stdout(&out);
+    for value in &planted {
+        assert!(
+            table.contains(shown(value)),
+            "{value} missing from\n{table}"
+        );
+    }
+    assert!(table.contains("9 found in 1 file\n"), "{table}");
+    assert!(!table.contains('\x1b'), "no color into a pipe");
+    for kept in ["production", "8080", "info"] {
+        assert!(!table.contains(kept), "{kept} is not a secret\n{table}");
+    }
+}
+
+#[test]
+fn check_finds_each_planted_value_in_a_customer_email() {
+    let dir = scratch("check-mail");
+    let (text, planted) = sample_email();
+    let file = dir.join("mail.txt");
+    std::fs::write(&file, text).expect("write");
+
+    let out = mask_in(&dir)
+        .args(["check", "--no-env"])
+        .arg(&file)
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let table = stdout(&out);
+    for value in &planted {
+        assert!(
+            table.contains(shown(value)),
+            "{value} missing from\n{table}"
+        );
+    }
+    assert!(table.contains("home-dir"), "{table}");
+    assert!(table.contains("9 found in 1 file\n"), "{table}");
+}
+
+#[test]
+fn check_passes_a_clean_file() {
+    let dir = scratch("check-clean");
+    let file = dir.join("notes.txt");
+    std::fs::write(&file, "Ship the parser fix on Tuesday.\n").expect("write");
+
+    let out = mask_in(&dir)
+        .args(["check", "--no-env"])
+        .arg(&file)
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).ends_with("  clean\n0 found in 1 file\n"));
+}
+
+#[test]
+fn check_needs_a_file() {
+    let out = mask().arg("check").output().expect("run mask");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn redact_hides_each_value_and_keeps_the_rest() {
+    let dir = scratch("redact");
+    let (text, planted) = sample_email();
+    let file = dir.join("mail.txt");
+    std::fs::write(&file, &text).expect("write");
+
+    let out = mask_in(&dir)
+        .args(["redact", "--no-env"])
+        .arg(&file)
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let masked = stdout(&out);
+    for value in &planted {
+        assert!(!masked.contains(value.as_str()), "{value} leaked");
+    }
+    assert!(!masked.contains("/Users/priya/"));
+    assert!(masked.contains("Subject: Refund for order 48213\n"));
+    assert_eq!(masked.lines().count(), text.lines().count());
+}
+
+#[test]
+fn redact_gives_the_same_output_in_a_second_process() {
+    let dir = scratch("redact-twice");
+    let (text, _) = sample_env();
+    let file = dir.join("sample.env");
+    std::fs::write(&file, &text).expect("write");
+    let run = |dir: &std::path::Path| {
+        let out = mask_in(dir)
+            .args(["redact", "--no-env"])
+            .arg(&file)
+            .output()
+            .expect("run mask");
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        stdout(&out)
+    };
+
+    let first = run(&dir);
+    assert_eq!(run(&dir), first);
+    assert_ne!(first, text);
+    // another key, other fakes
+    assert_ne!(run(&scratch("redact-other-key")), first);
+}
+
+#[test]
+fn redact_reads_stdin() {
+    let dir = scratch("redact-stdin");
+    let mut child = mask_in(&dir)
+        .args(["redact", "--no-env"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn mask");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"mail priya.raman@northwind-traders.com now")
+        .expect("write");
+    let out = wait(child, Duration::from_secs(10));
+
+    assert_eq!(out.status.code(), Some(0));
+    let masked = stdout(&out);
+    assert!(
+        masked.starts_with("mail ") && masked.ends_with(" now"),
+        "{masked}"
+    );
+    assert!(!masked.contains("priya.raman@northwind-traders.com"));
+}
+
+#[test]
+fn redact_refuses_binary_input() {
+    let dir = scratch("redact-binary");
+    let file = dir.join("blob.bin");
+    std::fs::write(&file, [0xff, 0xfe, 0x00, 0x41]).expect("write");
+
+    let out = mask_in(&dir)
+        .args(["redact", "--no-env"])
+        .arg(&file)
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(stderr(&out).contains("is not utf-8 text"));
+}
+
+#[test]
+fn first_use_writes_a_private_key_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("key-new");
+
+    let out = mask_in(&dir)
+        .args(["redact", "--no-env"])
+        .output()
+        .expect("run mask");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let conf = dir.join("config").join("mask");
+    let key = std::fs::metadata(conf.join("key")).expect("key file");
+    assert_eq!(key.len(), 32);
+    assert_eq!(key.permissions().mode() & 0o777, 0o600);
+    let mode = std::fs::metadata(&conf).expect("dir").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn a_key_file_open_to_others_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("key-loose");
+    let conf = dir.join("config").join("mask");
+    std::fs::create_dir_all(&conf).expect("mkdir");
+    std::fs::write(conf.join("key"), [7u8; 32]).expect("write");
+    std::fs::set_permissions(conf.join("key"), std::fs::Permissions::from_mode(0o644))
+        .expect("chmod");
+
+    let out = mask_in(&dir)
+        .args(["redact", "--no-env"])
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("chmod 600"), "{}", stderr(&out));
+}
+
+#[test]
+fn a_key_file_of_the_wrong_size_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("key-short");
+    let conf = dir.join("config").join("mask");
+    std::fs::create_dir_all(&conf).expect("mkdir");
+    std::fs::write(conf.join("key"), [7u8; 16]).expect("write");
+    std::fs::set_permissions(conf.join("key"), std::fs::Permissions::from_mode(0o600))
+        .expect("chmod");
+
+    let out = mask_in(&dir)
+        .args(["redact", "--no-env"])
+        .output()
+        .expect("run mask");
+
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("not a 32 byte key"),
+        "{}",
+        stderr(&out)
+    );
+}
