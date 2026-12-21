@@ -56,6 +56,28 @@ pub fn from_env() -> Vec<Term> {
     add(user, Kind::PathUser);
     add(run("hostname", &["-s"]), Kind::Custom);
     add(run("git", &["config", "--get", "user.name"]), Kind::Person);
-    add(run("git", &["config", "--get", "user.email"]), Kind::Email);
+    let email = run("git", &["config", "--get", "user.email"]);
+    // the part before the @ tends to double as a handle on other sites
+    add(email.as_deref().and_then(handle), Kind::PathUser);
+    add(email, Kind::Email);
     out
+}
+
+fn handle(email: &str) -> Option<String> {
+    let (local, _) = email.split_once('@')?;
+    let letters = local.chars().filter(|c| c.is_alphabetic()).count();
+    (letters >= 5).then(|| local.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::handle;
+
+    #[test]
+    fn handle_comes_from_the_mailbox() {
+        assert_eq!(handle("jdoe.dev@example.org").as_deref(), Some("jdoe.dev"));
+        assert_eq!(handle("me@example.org"), None);
+        assert_eq!(handle("12345678@example.org"), None);
+        assert_eq!(handle("no at sign"), None);
+    }
 }
