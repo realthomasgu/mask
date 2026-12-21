@@ -6,10 +6,12 @@
 
 mod draw;
 mod map;
+mod secrets;
 mod span;
 mod stream;
 
 pub use draw::Key;
 pub use map::RequestMap;
+pub use secrets::Secrets;
 pub use span::{Detector, Error, Kind, Level, Span, Tier, resolve};
 pub use stream::Rehydrator;
