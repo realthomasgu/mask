@@ -6,6 +6,7 @@
 
 mod dict;
 mod draw;
+mod engine;
 mod map;
 mod pii;
 mod secrets;
@@ -15,6 +16,7 @@ mod surrogate;
 
 pub use dict::{Dict, Term};
 pub use draw::Key;
+pub use engine::{Hit, Masked, Masker};
 pub use map::RequestMap;
 pub use pii::Pii;
 pub use secrets::Secrets;
