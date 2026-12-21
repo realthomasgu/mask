@@ -149,12 +149,12 @@ impl RequestMap {
         self.idx.get(fake).map(|&i| self.ents[i].boundary)
     }
 
-    /// (real, needs word edges) for each value mask swapped out
-    pub(crate) fn real_edges(&self) -> impl Iterator<Item = (&str, bool)> {
+    /// (real, fake, needs word edges) for each value mask swapped out
+    pub(crate) fn real_edges(&self) -> impl Iterator<Item = (&str, &str, bool)> {
         self.ents
             .iter()
             .filter(|e| !e.variant)
-            .map(|e| (e.real.as_str(), e.boundary))
+            .map(|e| (e.real.as_str(), e.fake.as_str(), e.boundary))
     }
 }
 

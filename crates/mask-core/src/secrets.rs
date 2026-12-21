@@ -419,7 +419,14 @@ impl Detector for Secrets {
             }
             let quoted = c.get(2).or(c.get(3));
             let m = quoted.or(c.get(4)).expect("a value group");
-            if secret_value(m.as_str(), quoted.is_some()) {
+            // "auth: Authentication for the api" is a sentence
+            let rest = &text[m.end()..];
+            let sentence = quoted.is_none()
+                && m.as_str().chars().all(char::is_alphabetic)
+                && rest
+                    .strip_prefix(' ')
+                    .is_some_and(|r| r.starts_with(char::is_alphabetic));
+            if !sentence && secret_value(m.as_str(), quoted.is_some()) {
                 out.push(hit(m.start(), m.end(), Kind::Password, "secret-assignment"));
             }
         }
@@ -735,6 +742,8 @@ mod tests {
             "tokenizer = whitespace_split",
             "keyboard: mechanical-brown",
             "monkey=bananas-and-more",
+            "- vercel:auth: Authentication integration guidance",
+            "token: Tokenization happens before the call",
         ] {
             assert!(values(text).is_empty(), "{text} gave {:?}", scan(text));
         }

@@ -117,12 +117,26 @@ impl Shield {
     pub fn request(&self, shape: Shape, body: &[u8]) -> Result<Outbound, Stop> {
         let mut value: Value = serde_json::from_slice(body).map_err(|_| Stop::Json)?;
         let corpus = std::str::from_utf8(body).map_err(|_| Stop::Json)?;
+        let orig = value.clone();
         let mut walk = Walk::new(self, corpus);
         match shape {
             Shape::Messages => anthropic::request(&mut walk, &mut value)?,
             Shape::Json => walk.lean(&mut value, Level::Std)?,
         }
-        walk.verify(&value)?;
+        // A value caught in one leaf can sit bare in another, where its
+        // rule needs context that is missing. Those leaves get a second go.
+        for _ in 0..3 {
+            let redo = walk.audit(&value, &orig)?;
+            if redo.is_empty() {
+                break;
+            }
+            for (path, known) in redo {
+                walk.redo(&mut value, &orig, &path, &known)?;
+            }
+        }
+        if let Some(at) = walk.audit(&value, &orig)?.into_iter().next() {
+            return Err(Stop::Leak(at.0));
+        }
         let body = match walk.changed {
             true => Some(serde_json::to_vec(&value).map_err(|_| Stop::Json)?),
             false => None,
@@ -177,7 +191,13 @@ pub(crate) struct Walk<'a> {
     fakes: HashMap<String, Vec<Range<usize>>>,
     // leaves that hold the bytes the model wrote
     echoed: HashSet<String>,
+    // leaves that went through `text`, those can be masked again
+    levels: HashMap<String, Level>,
 }
+
+type Known = [(Range<usize>, String)];
+// a leaf to mask again, with the known values in its original text
+type Redo = (String, Vec<(Range<usize>, String)>);
 
 fn skip_key(k: &str) -> bool {
     matches!(k, "id" | "type" | "signature" | "data")
@@ -203,12 +223,14 @@ impl<'a> Walk<'a> {
             at: At::default(),
             fakes: HashMap::new(),
             echoed: HashSet::new(),
+            levels: HashMap::new(),
         }
     }
 
     // remember where the fakes landed in the leaf at hand
     fn note(&mut self, swaps: &[Swap]) {
         if swaps.is_empty() {
+            self.fakes.remove(self.at.as_str());
             return;
         }
         let mut shift = 0isize;
@@ -228,8 +250,8 @@ impl<'a> Walk<'a> {
         if s.is_empty() {
             return Ok(());
         }
-        let masker = &self.shield.masker;
-        let key = masker.mac(&[b"block", masker.policy(), level_tag(level), s.as_bytes()]);
+        self.levels.insert(self.at.as_str().to_owned(), level);
+        let key = block_key(&self.shield.masker, level, s);
         if let Some(swaps) = self.shield.pins.get(&key).and_then(|b| decode(&b)) {
             // text that reads as a fake from an earlier block needs a fresh pass
             let covered = self
@@ -246,8 +268,16 @@ impl<'a> Walk<'a> {
                 return Ok(());
             }
         }
-        let masked = masker
-            .mask_in(s, level, &mut self.map, Some(self.corpus))
+        *s = self.fresh(s, level, key, &[])?;
+        Ok(())
+    }
+
+    // runs the detectors and pins the result
+    fn fresh(&mut self, s: &str, level: Level, key: PinKey, known: &Known) -> Result<String, Stop> {
+        let masked = self
+            .shield
+            .masker
+            .mask_with(s, level, &mut self.map, Some(self.corpus), known)
             .map_err(|_| Stop::Detector)?;
         let swaps: Vec<Swap> = masked
             .hits
@@ -263,10 +293,28 @@ impl<'a> Walk<'a> {
             .collect();
         self.shield.pins.put(key, encode(&swaps));
         self.note(&swaps);
-        if !swaps.is_empty() {
-            *s = masked.text;
-            self.changed = true;
-        }
+        self.changed |= !swaps.is_empty();
+        Ok(masked.text)
+    }
+
+    // masks one leaf again, this time with the values found elsewhere
+    fn redo(
+        &mut self,
+        body: &mut Value,
+        orig: &Value,
+        path: &str,
+        known: &Known,
+    ) -> Result<(), Stop> {
+        let leak = || Stop::Leak(path.to_owned());
+        let level = *self.levels.get(path).ok_or_else(leak)?;
+        let text = orig
+            .pointer(path)
+            .and_then(Value::as_str)
+            .ok_or_else(leak)?;
+        self.at = At(path.to_owned());
+        let key = block_key(&self.shield.masker, level, text);
+        let out = self.fresh(text, level, key, known)?;
+        *body.pointer_mut(path).ok_or_else(leak)? = Value::String(out);
         Ok(())
     }
 
@@ -343,17 +391,38 @@ impl<'a> Walk<'a> {
         self.shield.opaque()
     }
 
-    // a second pass over what will go out, blind to how the walk got there
-    fn verify(&self, body: &Value) -> Result<(), Stop> {
+    // A second pass over what will go out, blind to how the walk got
+    // there. Gives back the leaves that need another go, each with the
+    // known values in its original text. A leak nothing can fix is an error.
+    fn audit(&self, body: &Value, orig: &Value) -> Result<Vec<Redo>, Stop> {
         let verifier = Verifier::new(&self.shield.masker, &self.map).map_err(|_| Stop::Detector)?;
-        let mut at = At::default();
-        self.check(&verifier, body, &mut at, false)
+        let mut leaks = Vec::new();
+        self.check(&verifier, body, &mut At::default(), false, &mut leaks)?;
+        let mut redo = Vec::new();
+        for path in leaks {
+            let text = orig.pointer(&path).and_then(Value::as_str);
+            match (self.levels.contains_key(&path), text) {
+                (true, Some(text)) => redo.push((path, verifier.known(text))),
+                _ => return Err(Stop::Leak(path)),
+            }
+        }
+        Ok(redo)
     }
 
-    fn check(&self, v: &Verifier, value: &Value, at: &mut At, blob: bool) -> Result<(), Stop> {
-        let leak = |text: &str, fakes: &[Range<usize>], at: &At| match v.leaks(text, fakes) {
+    fn check(
+        &self,
+        v: &Verifier,
+        value: &Value,
+        at: &mut At,
+        blob: bool,
+        leaks: &mut Vec<String>,
+    ) -> Result<(), Stop> {
+        let mut look = |text: &str, fakes: &[Range<usize>], at: &At| match v.leaks(text, fakes) {
             Ok(false) => Ok(()),
-            Ok(true) => Err(Stop::Leak(at.as_str().to_owned())),
+            Ok(true) => {
+                leaks.push(at.as_str().to_owned());
+                Ok(())
+            }
             Err(_) => Err(Stop::Detector),
         };
         match value {
@@ -362,13 +431,13 @@ impl<'a> Walk<'a> {
                     return Ok(());
                 }
                 let fakes = self.fakes.get(at.as_str()).map_or(&[][..], Vec::as_slice);
-                leak(s, fakes, at)
+                look(s, fakes, at)
             }
-            Value::Number(n) => leak(&n.to_string(), &[], at),
+            Value::Number(n) => look(&n.to_string(), &[], at),
             Value::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
                     let n = at.idx(i);
-                    self.check(v, item, at, false)?;
+                    self.check(v, item, at, false, leaks)?;
                     at.back(n);
                 }
                 Ok(())
@@ -379,10 +448,13 @@ impl<'a> Walk<'a> {
                 let sealed = matches!(kind, Some("base64" | "redacted_thinking"));
                 for (k, item) in fields {
                     let n = at.key(k);
-                    leak(k, &[], at)?;
+                    // a key cannot be masked, so a hit there is final
+                    if v.leaks(k, &[]).map_err(|_| Stop::Detector)? {
+                        return Err(Stop::Leak(at.as_str().to_owned()));
+                    }
                     let blob =
                         k == "signature" || k.starts_with("encrypted_") || (sealed && k == "data");
-                    self.check(v, item, at, blob)?;
+                    self.check(v, item, at, blob, leaks)?;
                     at.back(n);
                 }
                 Ok(())
@@ -390,6 +462,10 @@ impl<'a> Walk<'a> {
             _ => Ok(()),
         }
     }
+}
+
+fn block_key(masker: &Masker, level: Level, text: &str) -> PinKey {
+    masker.mac(&[b"block", masker.policy(), level_tag(level), text.as_bytes()])
 }
 
 pub(crate) fn echo_key(masker: &Masker, parts: &[&[u8]]) -> PinKey {
@@ -467,15 +543,11 @@ pub(crate) mod tests {
             kind: None,
         }]);
         walk.at.back(n);
-        assert!(walk.verify(&json!({"k": "hi alex"})).is_ok());
-        assert!(matches!(
-            walk.verify(&json!({"k": "alex hi"})),
-            Err(Stop::Leak(_))
-        ));
-        assert!(matches!(
-            walk.verify(&json!({"j": "hi alex"})),
-            Err(Stop::Leak(_))
-        ));
+        let orig = json!({});
+        let clean = |v: Value| walk.audit(&v, &orig).map(|r| r.is_empty());
+        assert!(matches!(clean(json!({"k": "hi alex"})), Ok(true)));
+        assert!(matches!(clean(json!({"k": "alex hi"})), Err(Stop::Leak(_))));
+        assert!(matches!(clean(json!({"j": "hi alex"})), Err(Stop::Leak(_))));
     }
 
     #[test]
@@ -483,12 +555,16 @@ pub(crate) mod tests {
         let s = shield();
         let walk = Walk::new(&s, "");
         let blob = json!({"a": {"type": "base64", "data": "/alex/"}, "signature": "+alex+", "encrypted_content": "alex"});
-        assert!(walk.verify(&blob).is_ok());
+        let orig = json!({});
+        assert!(walk.audit(&blob, &orig).is_ok());
         assert!(
-            walk.verify(&json!({"type": "text", "data": "alex"}))
+            walk.audit(&json!({"type": "text", "data": "alex"}), &orig)
                 .is_err()
         );
-        assert!(walk.verify(&json!([7, {"n": 4111111111111111u64}])).is_ok());
+        assert!(
+            walk.audit(&json!([7, {"n": 4111111111111111u64}]), &orig)
+                .is_ok()
+        );
     }
 
     const SNIPPETS: &[&str] = &[
@@ -512,7 +588,8 @@ pub(crate) mod tests {
             3 => "[ \n\t.,;:/@_=\"'-]{1,3}",
             2 => "[0-9]{1,6}",
             1 => "[éüñ中🙂]{1,2}",
-            4 => prop::sample::select(SNIPPETS).prop_map(str::to_owned),
+            // spaced, since two values run together can hide one another
+            4 => prop::sample::select(SNIPPETS).prop_map(|s| format!(" {s} ")),
         ];
         vec(piece, 0..16).prop_map(|v| v.concat())
     }
@@ -533,16 +610,45 @@ pub(crate) mod tests {
         })
     }
 
+    #[test]
+    fn a_value_caught_in_one_leaf_is_masked_in_the_others() {
+        let s = shield();
+        // the assignment rule needs its key, the bare copies have none
+        let body = json!({
+            "system": "they typed hunter2hunter2 into chat",
+            "messages": [
+                {"role": "user", "content": "DB_PASSWORD=hunter2hunter2"},
+                {"role": "user", "content": [{"type": "text", "text": "is hunter2hunter2 safe?"}]}
+            ],
+            "extra": {"note": "hunter2hunter2"}
+        });
+        let (out, map) = sent(&s, &body).ok().unwrap();
+        assert!(!out.to_string().contains("hunter2"), "{out}");
+        let fake = out["extra"]["note"].as_str().unwrap();
+        assert_eq!(out["system"], format!("they typed {fake} into chat"));
+        assert_eq!(out["messages"][0]["content"], format!("DB_PASSWORD={fake}"));
+        let mut back = out.clone();
+        restore(&map, &mut back);
+        assert_eq!(back, body);
+        // the fixed layout is pinned, so the next turn needs no second go
+        let (again, _) = sent(&s, &body).ok().unwrap();
+        assert_eq!(again, out);
+        // where mask may not write, the request still stops
+        let mut stuck = body.clone();
+        stuck["model"] = json!("hunter2hunter2");
+        assert!(matches!(sent(&s, &stuck), Err(Stop::Leak(at)) if at == "/model"));
+    }
+
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(400))]
+        #![proptest_config(ProptestConfig::with_cases(1000))]
 
         #[test]
         fn a_whole_request_round_trips_and_repeats(blocks in vec(text(), 1..6)) {
             let body = body(&blocks);
             let first = shield();
-            // a value caught in one block and missed in another stops the request
-            let Ok((out, map)) = sent(&first, &body) else {
-                return Ok(());
+            let (out, map) = match sent(&first, &body) {
+                Ok(got) => got,
+                Err(stop) => return Err(TestCaseError::fail(stop.error().message)),
             };
             let mut back = out.clone();
             restore(&map, &mut back);

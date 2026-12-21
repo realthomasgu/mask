@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2a24f39571c10dc8fc0631564ddbefd9e0e878a16dc32ce2180c0552fdc9253f # shrinks to blocks = ["0+1 (415) 555-0132\t", "+1 (415) 555-0132bob@gmail.com"]

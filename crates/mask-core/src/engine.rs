@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::dict::{Dict, Term};
 use crate::draw::Key;
@@ -26,6 +27,8 @@ pub struct Masker {
     detectors: Vec<(Tier, Box<dyn Detector>)>,
     policy: [u8; 32],
 }
+
+const KNOWN: &str = "seen-elsewhere";
 
 // bump when a detector change should void cached results
 const POLICY: &[u8] = b"1";
@@ -118,10 +121,28 @@ impl Masker {
         map: &mut RequestMap,
         corpus: Option<&str>,
     ) -> Result<Masked, Error> {
+        self.mask_with(text, level, map, corpus, &[])
+    }
+
+    /// `known` marks values found elsewhere in the request that no rule
+    /// caught here. Each one gets the fake it already has.
+    pub fn mask_with(
+        &self,
+        text: &str,
+        level: Level,
+        map: &mut RequestMap,
+        corpus: Option<&str>,
+        known: &[(Range<usize>, String)],
+    ) -> Result<Masked, Error> {
         let mut spans = self.find(text, level)?;
         // text that reads as an earlier fake gets a fake of its own
         for (s, e) in map.literals(text) {
             spans.push(Span::new(s, e, Kind::Custom, Tier::Model, "fake-literal"));
+        }
+        for (at, fake) in known {
+            let mut span = Span::new(at.start, at.end, Kind::Custom, Tier::Model, KNOWN);
+            span.fixed = Some(fake.clone());
+            spans.push(span);
         }
         self.apply_in(text, spans, map, corpus)
     }
@@ -212,6 +233,11 @@ impl Masker {
         let used = |s: &str| text.contains(s) || corpus.is_some_and(|c| c.contains(s));
         for n in round * 16..round * 16 + 20 {
             let f = match (&span.fixed, n) {
+                // same value, same fake as before
+                (Some(choice), 0) if span.rule == KNOWN => surrogate::Fake {
+                    text: choice.clone(),
+                    boundary: shared.edge(choice).unwrap_or(false),
+                },
                 (Some(choice), 0) => surrogate::fixed(real, choice),
                 // the shaped fakes ran out, take a codename
                 _ if n % 16 >= 12 => surrogate::fallback(&self.key, real, n),
@@ -400,6 +426,27 @@ mod tests {
         assert!(!b.text.contains(&fake), "{}", b.text);
         assert_eq!(map.rehydrate(&b.text), text);
         assert_eq!(map.rehydrate(&a.text), "mail sarah@acme-corp.com");
+    }
+
+    #[test]
+    fn a_known_value_keeps_its_fake_where_no_rule_fires() {
+        let m = masker(&[]);
+        let mut map = RequestMap::new();
+        let a = m
+            .mask("DB_PASSWORD=hunter2hunter2", Level::Std, &mut map)
+            .unwrap();
+        let fake = a.hits[0].fake.clone();
+        // bare in prose, the assignment rule stays quiet
+        let text = "they typed hunter2hunter2 into chat";
+        assert!(m.find(text, Level::Std).unwrap().is_empty());
+        let at = text.find("hunter2").unwrap();
+        let known = [(at..at + 14, fake.clone())];
+        let b = m
+            .mask_with(text, Level::Std, &mut map, None, &known)
+            .unwrap();
+        assert_eq!(b.text, format!("they typed {fake} into chat"));
+        assert_eq!(map.rehydrate(&b.text), text);
+        assert_eq!(map.reals().count(), 1);
     }
 
     #[test]
