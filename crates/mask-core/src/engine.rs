@@ -11,6 +11,8 @@ use crate::surrogate;
 pub struct Hit {
     pub span: Span,
     pub fake: String,
+    /// the fake only counts between non-word chars
+    pub boundary: bool,
 }
 
 pub struct Masked {
@@ -22,12 +24,36 @@ pub struct Masked {
 pub struct Masker {
     key: Key,
     detectors: Vec<(Tier, Box<dyn Detector>)>,
+    policy: [u8; 32],
+}
+
+// bump when a detector change should void cached results
+const POLICY: &[u8] = b"1";
+
+fn policy(key: &Key, terms: &[Term]) -> [u8; 32] {
+    let mut lines: Vec<String> = terms
+        .iter()
+        .map(|t| {
+            let fixed = t.fixed.as_deref().unwrap_or("");
+            format!(
+                "{}\0{}\0{fixed}",
+                t.text.trim().to_lowercase(),
+                t.kind.name()
+            )
+        })
+        .collect();
+    lines.sort();
+    lines.dedup();
+    let mut parts: Vec<&[u8]> = vec![b"policy", POLICY];
+    parts.extend(lines.iter().map(String::as_bytes));
+    key.mac(&parts)
 }
 
 impl Masker {
     /// tier 1 to 3 with the given dictionary terms
     pub fn new(key: Key, terms: Vec<Term>) -> Result<Masker, Error> {
         let mut m = Masker::bare(key);
+        m.policy = policy(&m.key, &terms);
         m.add(Tier::Secret, Box::new(Secrets));
         m.add(Tier::Pii, Box::new(Pii));
         m.add(Tier::Dict, Box::new(Dict::new(terms)?));
@@ -36,10 +62,31 @@ impl Masker {
 
     /// no detectors at all
     pub fn bare(key: Key) -> Masker {
+        let policy = policy(&key, &[]);
         Masker {
             key,
             detectors: Vec::new(),
+            policy,
         }
+    }
+
+    /// keyed hash, for cache keys
+    pub fn mac(&self, parts: &[&[u8]]) -> [u8; 32] {
+        self.key.mac(parts)
+    }
+
+    /// changes when the dictionary does
+    pub fn policy(&self) -> &[u8; 32] {
+        &self.policy
+    }
+
+    pub(crate) fn dict_spans(&self, text: &str, out: &mut Vec<Span>) -> Result<(), Error> {
+        for (tier, d) in &self.detectors {
+            if *tier == Tier::Dict {
+                d.scan(text, Level::Std, out)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn add(&mut self, tier: Tier, detector: Box<dyn Detector>) {
@@ -59,8 +106,24 @@ impl Masker {
     }
 
     pub fn mask(&self, text: &str, level: Level, map: &mut RequestMap) -> Result<Masked, Error> {
-        let spans = self.find(text, level)?;
-        self.apply(text, spans, map)
+        self.mask_in(text, level, map, None)
+    }
+
+    /// `corpus` is the rest of the request. A fake that shows up in it is
+    /// passed over, since the reply could mean either one.
+    pub fn mask_in(
+        &self,
+        text: &str,
+        level: Level,
+        map: &mut RequestMap,
+        corpus: Option<&str>,
+    ) -> Result<Masked, Error> {
+        let mut spans = self.find(text, level)?;
+        // text that reads as an earlier fake gets a fake of its own
+        for (s, e) in map.literals(text) {
+            spans.push(Span::new(s, e, Kind::Custom, Tier::Model, "fake-literal"));
+        }
+        self.apply_in(text, spans, map, corpus)
     }
 
     /// Swaps each span for a fake and records fake to real in `map`.
@@ -70,6 +133,16 @@ impl Masker {
         text: &str,
         spans: Vec<Span>,
         map: &mut RequestMap,
+    ) -> Result<Masked, Error> {
+        self.apply_in(text, spans, map, None)
+    }
+
+    pub fn apply_in(
+        &self,
+        text: &str,
+        spans: Vec<Span>,
+        map: &mut RequestMap,
+        corpus: Option<&str>,
     ) -> Result<Masked, Error> {
         let spans = resolve(text, spans);
         if spans.is_empty() {
@@ -96,7 +169,7 @@ impl Masker {
                     || spans.get(i + 1).is_some_and(|n| n.start == s.end);
                 let fake = match seen.get(&(s.kind, real)) {
                     Some(f) if !tight => f.clone(),
-                    _ => self.pick(text, s, real, tight, round, map, &mut local)?,
+                    _ => self.pick(text, corpus, s, real, tight, round, map, &mut local)?,
                 };
                 seen.insert((s.kind, real), fake.clone());
                 out.push_str(&fake);
@@ -109,7 +182,14 @@ impl Masker {
                 let hits = spans
                     .into_iter()
                     .zip(fakes)
-                    .map(|(span, fake)| Hit { span, fake })
+                    .map(|(span, fake)| {
+                        let boundary = local.edge(&fake).unwrap_or(false);
+                        Hit {
+                            span,
+                            fake,
+                            boundary,
+                        }
+                    })
                     .collect();
                 return Ok(Masked { text: out, hits });
             }
@@ -121,6 +201,7 @@ impl Masker {
     fn pick(
         &self,
         text: &str,
+        corpus: Option<&str>,
         span: &Span,
         real: &str,
         tight: bool,
@@ -128,6 +209,7 @@ impl Masker {
         shared: &RequestMap,
         local: &mut RequestMap,
     ) -> Result<String, Error> {
+        let used = |s: &str| text.contains(s) || corpus.is_some_and(|c| c.contains(s));
         for n in round * 16..round * 16 + 20 {
             let f = match (&span.fixed, n) {
                 (Some(choice), 0) => surrogate::fixed(real, choice),
@@ -136,7 +218,7 @@ impl Masker {
                 _ => surrogate::fake(&self.key, span.kind, real, n),
             };
             // a fake that already sits in the text would rehydrate wrong
-            if f.text == real || f.text.is_empty() || text.contains(&f.text) {
+            if f.text == real || f.text.is_empty() || used(&f.text) {
                 continue;
             }
             if shared.taken(&f.text, real) || local.taken(&f.text, real) {
@@ -146,7 +228,7 @@ impl Masker {
                 continue;
             }
             for (vf, vr, b) in surrogate::variants(span.kind, &f.text, real) {
-                if !text.contains(&vf) && !shared.taken(&vf, &vr) {
+                if !used(&vf) && !shared.taken(&vf, &vr) {
                     local.insert(&vf, &vr, b, true);
                 }
             }
@@ -284,6 +366,62 @@ mod tests {
             .unwrap();
         assert_ne!(got.hits[0].fake, fake);
         assert_eq!(map.rehydrate(&got.text), text);
+    }
+
+    #[test]
+    fn a_fake_in_the_rest_of_the_request_is_skipped() {
+        let m = masker(&[]);
+        let text = "Ask John.";
+        let mut map = RequestMap::new();
+        let first = m
+            .apply(text, vec![sp(text, "John", Kind::Person)], &mut map)
+            .unwrap();
+        let fake = first.hits[0].fake.clone();
+
+        let corpus = format!("{{\"other\":\"{fake} wrote this\"}}");
+        let mut map = RequestMap::new();
+        let spans = vec![sp(text, "John", Kind::Person)];
+        let got = m.apply_in(text, spans, &mut map, Some(&corpus)).unwrap();
+        assert_ne!(got.hits[0].fake, fake);
+        assert!(!corpus.contains(&got.hits[0].fake));
+    }
+
+    #[test]
+    fn text_that_reads_as_an_earlier_fake_is_masked_too() {
+        let m = masker(&[]);
+        let mut map = RequestMap::new();
+        let a = m
+            .mask("mail sarah@acme-corp.com", Level::Std, &mut map)
+            .unwrap();
+        let fake = a.hits[0].fake.clone();
+        // a later block holds the fake as plain text
+        let text = format!("is {fake} a real address?");
+        let b = m.mask(&text, Level::Std, &mut map).unwrap();
+        assert!(!b.text.contains(&fake), "{}", b.text);
+        assert_eq!(map.rehydrate(&b.text), text);
+        assert_eq!(map.rehydrate(&a.text), "mail sarah@acme-corp.com");
+    }
+
+    #[test]
+    fn hits_carry_the_edge_flag() {
+        let m = masker(&[]);
+        let text = "Ask John about 8.8.8.8";
+        let mut map = RequestMap::new();
+        let mut spans = m.find(text, Level::Std).unwrap();
+        spans.push(sp(text, "John", Kind::Person));
+        let got = m.apply(text, spans, &mut map).unwrap();
+        assert!(got.hits[0].boundary);
+        assert!(!got.hits[1].boundary);
+    }
+
+    #[test]
+    fn policy_follows_the_dictionary() {
+        let a = masker(&[("Acme", Kind::Custom)]);
+        let b = masker(&[("acme ", Kind::Custom)]);
+        let c = masker(&[("Acme", Kind::Custom), ("Falcon", Kind::Custom)]);
+        assert_eq!(a.policy(), b.policy());
+        assert_ne!(a.policy(), c.policy());
+        assert_ne!(a.policy(), masker(&[]).policy());
     }
 
     #[test]

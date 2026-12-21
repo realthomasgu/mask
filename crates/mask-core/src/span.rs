@@ -21,6 +21,32 @@ pub enum Kind {
 }
 
 impl Kind {
+    // codes go to disk, so add new kinds at the end
+    const ALL: [Kind; 14] = [
+        Kind::Secret,
+        Kind::Jwt,
+        Kind::Pem,
+        Kind::Password,
+        Kind::Email,
+        Kind::Phone,
+        Kind::Card,
+        Kind::Ssn,
+        Kind::Iban,
+        Kind::Ip,
+        Kind::PathUser,
+        Kind::Person,
+        Kind::Address,
+        Kind::Custom,
+    ];
+
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Option<Kind> {
+        Kind::ALL.get(code as usize).copied()
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Secret => "secret",
@@ -140,6 +166,15 @@ mod tests {
 
     fn ranges(v: &[Span]) -> Vec<(usize, usize)> {
         v.iter().map(|s| (s.start, s.end)).collect()
+    }
+
+    #[test]
+    fn kind_codes_round_trip() {
+        for (i, k) in Kind::ALL.iter().enumerate() {
+            assert_eq!(k.code() as usize, i);
+            assert_eq!(Kind::from_code(k.code()), Some(*k));
+        }
+        assert_eq!(Kind::from_code(200), None);
     }
 
     #[test]

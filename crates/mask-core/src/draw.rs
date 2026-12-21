@@ -10,6 +10,19 @@ impl Key {
     }
 }
 
+impl Key {
+    /// keyed hash over the parts, each one length prefixed
+    pub fn mac(&self, parts: &[&[u8]]) -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("hmac takes any key");
+        mac.update(b"mask-pin\0");
+        for p in parts {
+            mac.update(&(p.len() as u64).to_be_bytes());
+            mac.update(p);
+        }
+        mac.finalize().into_bytes().into()
+    }
+}
+
 impl Drop for Key {
     fn drop(&mut self) {
         self.0.zeroize();
@@ -95,6 +108,15 @@ mod tests {
         assert_ne!(base, first(&Key::new([8; 32]), "t", "v", 0));
         // tag and value must not run together
         assert_ne!(first(&key, "ab", "c", 0), first(&key, "a", "bc", 0));
+    }
+
+    #[test]
+    fn mac_splits_its_parts() {
+        let key = Key::new([7; 32]);
+        assert_eq!(key.mac(&[b"a", b"bc"]), key.mac(&[b"a", b"bc"]));
+        assert_ne!(key.mac(&[b"a", b"bc"]), key.mac(&[b"ab", b"c"]));
+        assert_ne!(key.mac(&[b"abc"]), key.mac(&[b"abc", b""]));
+        assert_ne!(key.mac(&[b"a"]), Key::new([8; 32]).mac(&[b"a"]));
     }
 
     #[test]
