@@ -2,7 +2,7 @@
 
 Local proxy that swaps private values for realistic fakes before a prompt reaches a cloud model, then puts the real ones back in the reply.
 
-Work in progress. Detection and fakes work. The proxy forwards traffic but does not mask it yet.
+Work in progress. Claude Code runs through it today. Values go out as fakes and come back real in replies, in files the agent writes and in commands it runs. OpenAI routes mask requests too, but streamed replies there still show the fakes.
 
 ## build
 
