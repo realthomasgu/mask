@@ -1,9 +1,9 @@
 //! `--tap <file>`: a JSONL record of what the upstream receives and returns.
 //!
 //! Each request writes one line and each response writes one line. The two
-//! share a `seq`. Credential headers go out as `<redacted>`. In Phase 1 the
-//! bodies pass through unmasked, so the tap holds real text. From Phase 3 on
-//! it holds the provider's view, which is fakes.
+//! share a `seq`. Credential headers go out as `<redacted>`. For now the
+//! bodies pass through unmasked, so the tap holds real text. Once masking
+//! lands it holds the provider's view, which is fakes.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};

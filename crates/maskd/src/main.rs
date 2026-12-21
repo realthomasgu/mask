@@ -76,9 +76,9 @@ enum Command {
     },
 }
 
-/// Masking arrives in Phase 3. Until then each start says so on stderr.
+// no masking in the proxy yet, say so on each start
 const UNMASKED_WARNING: &str =
-    "mask: warning: this build forwards requests unmasked. Masking arrives in a later phase.";
+    "mask: warning: this build forwards requests unmasked. Masking is not wired in yet.";
 
 fn main() -> ExitCode {
     let cli = Cli::parse();

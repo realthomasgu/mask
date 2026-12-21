@@ -1,4 +1,4 @@
-//! Header rules from PLAN.md section 7.
+//! Header rules.
 //!
 //! Request: forward each header except `host`, `content-length`,
 //! `accept-encoding`, and hop-by-hop headers. Response: forward each header

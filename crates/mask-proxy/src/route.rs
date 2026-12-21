@@ -170,8 +170,7 @@ impl Routes {
         table
     }
 
-    /// The table in PLAN.md section 7. `/codex` joins in Phase 4 and
-    /// `/u/<name>` joins with the config file.
+    /// built in routes, `/codex` and `/u/<name>` come later
     pub fn defaults() -> Self {
         let built = [
             Route::mount("/anthropic", ANTHROPIC, Dialect::Anthropic),

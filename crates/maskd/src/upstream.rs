@@ -24,8 +24,8 @@ fn points_at(url: &str, own_port: Option<u16>) -> bool {
     })
 }
 
-/// The default routes, chained to any base URL the environment already holds
-/// (PLAN.md section 7). `own_port` is the fixed port of `mask serve`.
+/// The default routes, chained to any base URL the environment already holds.
+/// `own_port` is the fixed port of `mask serve`.
 pub fn routes_from_env(own_port: Option<u16>) -> Result<Routes, String> {
     let mut routes = Routes::defaults();
 

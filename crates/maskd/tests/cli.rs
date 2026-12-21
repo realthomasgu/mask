@@ -1,4 +1,4 @@
-//! The package ships as `maskd` and installs a binary named `mask` (PLAN.md section 2).
+//! The package ships as `maskd` and installs a binary named `mask`.
 //! Each value in this file is synthetic.
 
 use std::io::{BufRead, BufReader, Read, Write};

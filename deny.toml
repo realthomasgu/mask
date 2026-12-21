@@ -1,7 +1,7 @@
 # cargo-deny configuration. CI runs `cargo deny check`.
 
 [graph]
-# The four release targets from PLAN.md section 2.
+# the four release targets
 targets = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",

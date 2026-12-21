@@ -1,7 +1,7 @@
 //! Listener, routing, dialect adapters, SSE, pin cache, and egress verifier.
 //!
-//! Phase 1 holds the transparent proxy: the listener, the prefix router, the
-//! header rules, streaming pass-through, and the tap. Masking arrives in Phase 3.
+//! So far this is the transparent proxy, with the listener, the prefix router,
+//! the header rules, streaming pass-through, and the tap. No masking yet.
 
 mod error;
 mod headers;
