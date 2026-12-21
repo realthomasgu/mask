@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 11f281c8e2d45095f391c57c2660d8195cf88bab11bce2bc00b9e3422b839c43 # shrinks to text = "aa000AAApostgres://app:s3cr3t-Pw9@db.internal:5432/main,,,00aAAAApostgres://app:s3cr3t-Pw9@db.internal:5432/main::@", raw = [(757, 61, 10, 0), (253, 18, 10, 0)], extra = [], cuts = []

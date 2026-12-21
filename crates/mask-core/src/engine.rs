@@ -231,7 +231,10 @@ impl Masker {
         local: &mut RequestMap,
     ) -> Result<String, Error> {
         let used = |s: &str| text.contains(s) || corpus.is_some_and(|c| c.contains(s));
-        for n in round * 16..round * 16 + 20 {
+        // shaped fakes for two spans can share a token and trip each other
+        // up on the way back, so the late rounds open with a codename
+        let from = round * 16 + if round >= 4 { 12 } else { 0 };
+        for n in from..from + 20 {
             let f = match (&span.fixed, n) {
                 // same value, same fake as before
                 (Some(choice), 0) if span.rule == KNOWN => surrogate::Fake {
@@ -482,6 +485,22 @@ mod tests {
         let mut map = RequestMap::new();
         let got = m.apply(text, spans, &mut map).unwrap();
         assert_ne!(got.text, text);
+        assert_eq!(map.rehydrate(&got.text), text);
+    }
+
+    #[test]
+    fn spans_that_share_a_token_fall_back_to_codenames() {
+        let m = masker(&[]);
+        // "-Pw" and "Pw9@db.i" both map Pw, and one fake ends up inside the other
+        let text = "x3t-Pw9@db.internal and y3t-Pw9@db.internal";
+        let a = text.find("-Pw").unwrap();
+        let b = text.rfind("Pw9@db.i").unwrap();
+        let spans = vec![
+            Span::new(a, a + 3, Kind::PathUser, Tier::Secret, "t"),
+            Span::new(b, b + 8, Kind::PathUser, Tier::Secret, "t"),
+        ];
+        let mut map = RequestMap::new();
+        let got = m.apply(text, spans, &mut map).unwrap();
         assert_eq!(map.rehydrate(&got.text), text);
     }
 
