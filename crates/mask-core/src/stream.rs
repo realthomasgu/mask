@@ -1,12 +1,35 @@
 use crate::map::RequestMap;
+use crate::span::Kind;
 
-/// Rehydrates a stream chunk by chunk. Holds back a tail that could still
-/// turn into a fake, so the output matches a whole-text pass byte for byte.
-pub struct Rehydrator<'a> {
-    map: &'a RequestMap,
+/// One replaced stretch. Offsets point into the real text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Swap {
+    pub start: usize,
+    pub end: usize,
+    pub fake: String,
+    pub boundary: bool,
+    pub variant: bool,
+    /// set for spans a detector found, drives the extra forms
+    pub kind: Option<Kind>,
+}
+
+/// Stream state without the map, so it can sit next to an owned map.
+/// Holds back a tail that could still turn into a fake.
+#[derive(Default)]
+pub struct Tail {
     buf: Vec<u8>,
     // last char before buf
     prev: Option<char>,
+    // bytes handed out so far
+    done: usize,
+    // (output offset, entry) per replacement
+    log: Option<Vec<(usize, usize)>>,
+}
+
+/// Rehydrates a stream chunk by chunk, same bytes as a whole-text pass.
+pub struct Rehydrator<'a> {
+    map: &'a RequestMap,
+    tail: Tail,
 }
 
 enum Next {
@@ -44,33 +67,76 @@ impl<'a> Rehydrator<'a> {
     pub(crate) fn new(map: &'a RequestMap) -> Self {
         Rehydrator {
             map,
-            buf: Vec::new(),
-            prev: None,
+            tail: Tail::new(),
         }
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
-        self.buf.extend_from_slice(chunk);
-        self.run(false)
+        self.tail.push(self.map, chunk)
     }
 
     /// flush what is left
     pub fn finish(mut self) -> Vec<u8> {
-        self.run(true)
+        self.tail.finish(self.map)
     }
 
     /// bytes held back right now
     pub fn pending(&self) -> usize {
+        self.tail.pending()
+    }
+}
+
+impl Tail {
+    pub fn new() -> Tail {
+        Tail::default()
+    }
+
+    /// also remembers each replacement, see `swaps`
+    pub fn logged() -> Tail {
+        Tail {
+            log: Some(Vec::new()),
+            ..Tail::default()
+        }
+    }
+
+    /// Use the same map on each call.
+    pub fn push(&mut self, map: &RequestMap, chunk: &[u8]) -> Vec<u8> {
+        self.buf.extend_from_slice(chunk);
+        self.run(map, false)
+    }
+
+    pub fn finish(&mut self, map: &RequestMap) -> Vec<u8> {
+        self.run(map, true)
+    }
+
+    pub fn pending(&self) -> usize {
         self.buf.len()
     }
 
-    fn run(&mut self, eof: bool) -> Vec<u8> {
+    pub fn swaps(&self, map: &RequestMap) -> Vec<Swap> {
+        let log = self.log.as_deref().unwrap_or(&[]);
+        log.iter()
+            .map(|&(at, i)| {
+                let e = &map.ents[i];
+                Swap {
+                    start: at,
+                    end: at + e.real.len(),
+                    fake: e.fake.clone(),
+                    boundary: e.boundary,
+                    variant: e.variant,
+                    kind: None,
+                }
+            })
+            .collect()
+    }
+
+    fn run(&mut self, map: &RequestMap, eof: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.buf.len());
         let mut s = 0;
         'scan: while s < self.buf.len() {
             let rest = &self.buf[s..];
-            for &i in self.map.starting_with(rest[0]) {
-                let e = &self.map.ents[i];
+            for &i in map.starting_with(rest[0]) {
+                let e = &map.ents[i];
                 let fake = e.fake.as_bytes();
                 if e.boundary && self.prev.is_some_and(wordy) {
                     continue;
@@ -90,6 +156,9 @@ impl<'a> Rehydrator<'a> {
                         Next::End | Next::Partial if !eof => break 'scan,
                         _ => {}
                     }
+                }
+                if let Some(log) = &mut self.log {
+                    log.push((self.done + out.len(), i));
                 }
                 out.extend_from_slice(e.real.as_bytes());
                 s += fake.len();
@@ -111,6 +180,7 @@ impl<'a> Rehydrator<'a> {
             }
         }
         self.buf.drain(..s);
+        self.done += out.len();
         out
     }
 }
@@ -209,6 +279,26 @@ mod tests {
         let mut out = s.push(&[0xff, b'a', b'b', 0xc3]);
         out.extend(s.finish());
         assert_eq!(out, [0xff, b'X', 0xc3]);
+    }
+
+    #[test]
+    fn log_points_at_the_real_text() {
+        let m = map(&[("Marcus", "Jo", true), ("n@b.io", "sarah@acme.com", false)]);
+        let mut t = Tail::logged();
+        let mut out = t.push(&m, "é Marc".as_bytes());
+        out.extend(t.push(&m, b"us, n@b"));
+        out.extend(t.push(&m, b".io Marcusx"));
+        out.extend(t.finish(&m));
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out, "é Jo, sarah@acme.com Marcusx");
+        let swaps = t.swaps(&m);
+        let got: Vec<(&str, &str)> = swaps
+            .iter()
+            .map(|s| (&out[s.start..s.end], s.fake.as_str()))
+            .collect();
+        assert_eq!(got, [("Jo", "Marcus"), ("sarah@acme.com", "n@b.io")]);
+        assert!(swaps[0].boundary && !swaps[1].boundary);
+        assert!(Tail::new().swaps(&m).is_empty());
     }
 
     #[test]

@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use zeroize::Zeroize;
 
+use crate::stream::{Swap, Tail};
+
 pub(crate) struct Ent {
     pub fake: String,
     pub real: String,
@@ -114,6 +116,46 @@ impl RequestMap {
         out.extend(s.finish());
         String::from_utf8(out).expect("utf8 in, utf8 out")
     }
+
+    /// same, plus where each real value landed
+    pub fn rehydrate_logged(&self, text: &str) -> (String, Vec<Swap>) {
+        let mut t = Tail::logged();
+        let mut out = t.push(self, text.as_bytes());
+        out.extend(t.finish(self));
+        let out = String::from_utf8(out).expect("utf8 in, utf8 out");
+        (out, t.swaps(self))
+    }
+
+    /// Stretches of `text` that read as one of our fakes. Sending them out
+    /// as they are would bring back the wrong value.
+    pub fn literals(&self, text: &str) -> Vec<(usize, usize)> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let (_, swaps) = self.rehydrate_logged(text);
+        // log offsets are in the output, walk them back to the input
+        let mut shift = 0isize;
+        swaps
+            .iter()
+            .map(|s| {
+                let start = (s.start as isize + shift) as usize;
+                shift += s.fake.len() as isize - (s.end - s.start) as isize;
+                (start, start + s.fake.len())
+            })
+            .collect()
+    }
+
+    pub(crate) fn edge(&self, fake: &str) -> Option<bool> {
+        self.idx.get(fake).map(|&i| self.ents[i].boundary)
+    }
+
+    /// (real, needs word edges) for each value mask swapped out
+    pub(crate) fn real_edges(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.ents
+            .iter()
+            .filter(|e| !e.variant)
+            .map(|e| (e.real.as_str(), e.boundary))
+    }
 }
 
 impl Drop for RequestMap {
@@ -194,6 +236,20 @@ mod tests {
         assert!(m.insert("marcus", "pete", true, false));
         assert_eq!(m.get("marcus"), Some("pete"));
         assert_eq!(m.reals().collect::<Vec<_>>(), ["pete"]);
+    }
+
+    #[test]
+    fn literals_come_back_in_input_offsets() {
+        let m = map(&[("Marcus", "Jo", true), ("n@b.io", "sarah@acme.com", false)]);
+        let text = "é Marcus, n@b.io Marcusx Marcus";
+        let got: Vec<&str> = m
+            .literals(text)
+            .into_iter()
+            .map(|(s, e)| &text[s..e])
+            .collect();
+        assert_eq!(got, ["Marcus", "n@b.io", "Marcus"]);
+        assert!(m.literals("nothing").is_empty());
+        assert!(RequestMap::new().literals(text).is_empty());
     }
 
     #[test]
