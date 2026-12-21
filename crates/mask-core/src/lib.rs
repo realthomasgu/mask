@@ -9,6 +9,7 @@ mod map;
 mod secrets;
 mod span;
 mod stream;
+mod surrogate;
 
 pub use draw::Key;
 pub use map::RequestMap;
