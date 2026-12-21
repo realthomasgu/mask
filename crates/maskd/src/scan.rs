@@ -3,8 +3,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use mask_core::{Level, Masker, RequestMap, Tier};
+use mask_proxy::MaskConfig;
 
 use crate::{key, terms};
+
+/// what the proxy needs to mask traffic
+pub fn proxy_config() -> Result<MaskConfig, String> {
+    let mut config = MaskConfig::new(masker(false)?);
+    config.cache = Some(key::cache_dir()?.join("pins.redb"));
+    Ok(config)
+}
 
 fn masker(no_env: bool) -> Result<Masker, String> {
     let terms = if no_env {

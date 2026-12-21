@@ -8,7 +8,7 @@ use mask_proxy::{Proxy, ProxyConfig};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
-use crate::UNMASKED_WARNING;
+use crate::scan::proxy_config;
 use crate::upstream::routes_from_env;
 
 /// How long open streams may run after a stop signal.
@@ -19,6 +19,7 @@ pub async fn serve(port: u16, tap: Option<PathBuf>) -> Result<ExitCode, String> 
     let config = ProxyConfig {
         routes: routes_from_env(own_port)?,
         tap,
+        mask: Some(proxy_config()?),
         ..ProxyConfig::default()
     };
     let signal_error = |error| format!("cannot install a signal handler: {error}");
@@ -27,7 +28,6 @@ pub async fn serve(port: u16, tap: Option<PathBuf>) -> Result<ExitCode, String> 
 
     let proxy = Proxy::bind(config, port).await.map_err(|e| e.to_string())?;
     let base = format!("http://{}", proxy.local_addr());
-    eprintln!("{UNMASKED_WARNING}");
     eprintln!("mask: listening on {base}");
     eprintln!("  ANTHROPIC_BASE_URL={base}/anthropic");
     eprintln!("  OPENAI_BASE_URL={base}/openai/v1");

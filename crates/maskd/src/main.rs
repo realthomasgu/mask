@@ -76,10 +76,6 @@ enum Command {
     },
 }
 
-// no masking in the proxy yet, say so on each start
-const UNMASKED_WARNING: &str =
-    "mask: warning: this build forwards requests unmasked. Masking is not wired in yet.";
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // these two need no proxy and no runtime

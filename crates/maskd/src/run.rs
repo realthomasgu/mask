@@ -15,7 +15,7 @@ use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
-use crate::UNMASKED_WARNING;
+use crate::scan::proxy_config;
 use crate::upstream::routes_from_env;
 
 /// The shell convention for "command found but not runnable" and "command not found".
@@ -29,6 +29,7 @@ pub async fn run(tap: Option<PathBuf>, command: Vec<OsString>) -> Result<ExitCod
     let config = ProxyConfig {
         routes: routes_from_env(None)?,
         tap,
+        mask: Some(proxy_config()?),
         ..ProxyConfig::default()
     };
 
@@ -46,7 +47,6 @@ pub async fn run(tap: Option<PathBuf>, command: Vec<OsString>) -> Result<ExitCod
     let server = tokio::spawn(proxy.serve(async {
         let _ = stopped.await;
     }));
-    eprintln!("{UNMASKED_WARNING}");
 
     let mut child = Command::new(program);
     child

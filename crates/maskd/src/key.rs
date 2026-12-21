@@ -13,6 +13,14 @@ pub fn config_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".config").join("mask"))
 }
 
+pub fn cache_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir).join("mask"));
+    }
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    Ok(PathBuf::from(home).join(".cache").join("mask"))
+}
+
 /// Reads the key file, or makes one on first use.
 pub fn load() -> Result<Key, String> {
     let dir = config_dir()?;

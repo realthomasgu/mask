@@ -24,6 +24,11 @@ fn mask() -> Command {
     ] {
         command.env_remove(name);
     }
+    // key and cache stay out of the real home
+    let home =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("home-{}", std::process::id()));
+    command.env("XDG_CONFIG_HOME", home.join("config"));
+    command.env("XDG_CACHE_HOME", home.join("cache"));
     command.stdin(Stdio::null());
     command
 }
